@@ -8,7 +8,7 @@ import nock from "nock";
 import { planPassive, cancelOwned, exchanges } from "../dist/index.js";
 import { priceOrder } from "../dist/passive.js";
 import { reserve, owned } from "../dist/journal.js";
-import { credentials, owner } from "../dist/orders.js";
+
 nock.disableNetConnect();
 const options = {
   symbol: "BTC/USDT",
@@ -133,8 +133,40 @@ test("owned-only dry and signed cancellations bind account, symbol and ID", asyn
   const key = randomBytes(16).toString("hex");
   process.env.BINANCE_API_KEY = key;
   process.env.BINANCE_API_SECRET = randomBytes(16).toString("hex");
-  const who = owner(credentials("binance"));
-  await reserve(target, who, 30, async () => "123");
+  const venue = nock("https://api.binance.com");
+  venue
+    .get("/api/v3/exchangeInfo")
+    .query(true)
+    .reply(200, {
+      symbols: [
+        {
+          filters: [
+            { filterType: "PRICE_FILTER", tickSize: "0.1" },
+            { filterType: "LOT_SIZE", stepSize: "0.01" },
+          ],
+        },
+      ],
+    });
+  venue
+    .get("/api/v3/depth")
+    .query(true)
+    .times(3)
+    .reply(200, { bids: [["100", "1"]], asks: [["101", "1"]] });
+  venue
+    .get("/api/v3/trades")
+    .query(true)
+    .times(3)
+    .reply(200, [
+      { id: 10, time: Date.now(), price: "100", qty: "2", isBuyerMaker: true },
+    ]);
+  venue.post("/api/v3/order").query(true).reply(200, { orderId: 123 });
+  const placed = await planPassive({ ...options, fixture: false, live: true });
+  venue.done();
+  assert.equal(placed.orderId, "123");
+  assert.equal(placed.dryRun, false);
+  assert.equal(placed.payload.price, "100.1");
+  assert.equal(placed.payload.quantity, "0.49");
+  assert.ok(!JSON.stringify(placed).includes(key));
   const opts = { exchange: "binance", orderId: "123" };
   assert.ok((await cancelOwned(opts)).dryRun);
   await assert.rejects(
@@ -155,4 +187,32 @@ test("owned-only dry and signed cancellations bind account, symbol and ID", asyn
   api.done();
   await assert.rejects(cancelOwned(opts), /owned/);
   assert.ok(!readFileSync(file, "utf8").includes(key));
+});
+
+test("live paths refuse SDK tracing before credentials are accessed", async (t) => {
+  process.env.CBTRACE = "1";
+  t.after(() => delete process.env.CBTRACE);
+  await assert.rejects(
+    planPassive({
+      ...options,
+      exchange: "coinbase",
+      fixture: false,
+      live: true,
+    }),
+    /tracing/,
+  );
+});
+test("ambiguous IDs and unconfirmed cancellations never release a slot", async (t) => {
+  sandbox(t);
+  const send = async () => "123";
+  await reserve(target, fingerprint, 10, send);
+  await assert.rejects(
+    owned("binance", "123", { owner: fingerprint, send: async () => false }),
+    /unconfirmed/,
+  );
+  await reserve({ ...target, instrument: "ETHUSDT" }, fingerprint, 10, send);
+  await assert.rejects(
+    owned("binance", "123", { owner: fingerprint, send: async () => true }),
+    /Ambiguous/,
+  );
 });

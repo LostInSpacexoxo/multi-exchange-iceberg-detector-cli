@@ -142,13 +142,15 @@ export function owned(
   live?: { owner: string; send: (entry: Target) => Promise<boolean> },
 ) {
   return transaction(async (entries, save) => {
-    const entry = entries.find(
+    const matches = entries.filter(
       (x) =>
         x.exchange === exchange &&
         x.orderId === orderId &&
         !x.closed &&
         (!live || x.owner === live.owner),
     );
+    check(matches.length <= 1, "Ambiguous owned order ID");
+    const entry = matches[0];
     check(entry, "No matching open owned order");
     if (live) {
       check(

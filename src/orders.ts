@@ -15,7 +15,25 @@ function env(name: string) {
   check(value, "Missing " + name);
   return value;
 }
+// SDK trace switches are read at module load and can print signed request headers.
+function tracing() {
+  return [
+    "BITGETTRACE",
+    "BYBITTRACE",
+    "HTXTRACE",
+    "KRAKENTRACE",
+    "CBTRACE",
+    "KUCOINTRACE",
+    "GATETRACE",
+    "NODE_DEBUG",
+  ].some((key) => !!process.env[key]);
+}
+const loadedWithTracing = tracing();
 export function credentials(exchange: Exchange) {
+  check(
+    !loadedWithTracing && !tracing(),
+    "Disable SDK and Node tracing before live use",
+  );
   if (exchange === "hyperliquid") {
     const privateKey = env("HYPERLIQUID_PRIVATE_KEY");
     return { apiKey: "", apiSecret: "", privateKey };
